@@ -509,7 +509,10 @@ pub fn load_starts(script: &str, steps: &[usize]) -> Result<Vec<StartPoint>, Scr
 mod tests {
 	use std::sync::Arc;
 
-	use super::super::{ACT_SKIP_PACK, BalConfig, BalEnv};
+	use super::super::{
+		ACT_PICK, ACT_SELL_JOKER, ACT_SKIP_PACK, BalConfig, BalEnv, HS_CTX, N_ACTIONS, N_SEL_VERBS,
+		OBS_SIZE, SEL_F, SPEC_WIDTH,
+	};
 	use super::*;
 	use crate::data::Joker;
 	use crate::inject::Inject;
@@ -541,22 +544,92 @@ mod tests {
 		}
 	}
 
-	#[test]
-	fn a_forced_pack_skip_is_recorded_as_its_own_line_and_replays() {
-		let stuck = stuck_pack();
+	fn pack_env(game: Game, disable_softlocks: bool) -> BalEnv {
 		let mut env = BalEnv::try_new(BalConfig {
-			disable_softlocks: true,
+			disable_softlocks,
 			record: true,
 			..BalConfig::default()
 		})
 		.unwrap();
 		let start = StartPoint {
-			game: stuck.clone(),
+			game,
 			script: String::new(),
 			id: Some(0),
 		};
 		env.set_start(Some(Arc::new(start)), false);
 		env.reset("START");
+		env
+	}
+
+	fn mask(env: &mut BalEnv) -> [u8; N_ACTIONS] {
+		let mut mask = [0; N_ACTIONS];
+		env.write_all_obs(
+			&mut vec![0.0; OBS_SIZE],
+			&mut [0.0; SEL_F],
+			&mut mask,
+			&mut [0; N_SEL_VERBS * SPEC_WIDTH],
+			&mut [0; HS_CTX],
+		);
+		mask
+	}
+
+	#[test]
+	fn immolate_only_ends_the_episode_after_the_last_sale() {
+		let mut env = pack_env(spectral_pack(), false);
+		for action in [ACT_PICK, ACT_SELL_JOKER] {
+			let info = env.step_select(num::id(action), &[]);
+			assert!(!info.illegal && !info.terminated && !info.truncated && !info.dead_end);
+			assert_eq!(info.softlocks_avoided, 0);
+			assert_eq!(env.game().areas.hand.cards.as_slice(), &[]);
+			let legal = mask(&mut env);
+			assert_eq!(legal[ACT_SELL_JOKER], 1);
+			assert!(legal[ACT_PICK..=ACT_SKIP_PACK].iter().all(|&x| x == 0));
+		}
+		let info = env.step_select(num::id(ACT_SELL_JOKER), &[]);
+		assert!(info.terminated && !info.won && !info.illegal && !info.dead_end);
+		assert_eq!(info.softlocks_avoided, 0);
+		assert!(env.game().is_stuck());
+		assert_eq!(mask(&mut env), [0; N_ACTIONS]);
+		assert!(!env.script().contains("dbg_skip_pack"));
+	}
+
+	#[test]
+	fn selling_a_joker_unlocks_wraith_after_immolate() {
+		use crate::card::Kind;
+		use crate::data::Spectral;
+
+		let mut game = spectral_pack();
+		for joker in [Joker::Joker, Joker::Popcorn, Joker::Cavendish] {
+			game.inject(Inject::joker(joker));
+		}
+		game.areas.pack_cards.truncate(2);
+		let AnyCard::Card(card) = &mut game.areas.pack_cards[1] else {
+			panic!("expected a spectral card");
+		};
+		card.kind = Kind::Spectral(Spectral::Wraith);
+		let mut env = pack_env(game, false);
+		let info = env.step_select(num::id(ACT_PICK), &[]);
+		assert!(!info.illegal && !info.terminated && !info.dead_end);
+		assert_eq!(env.game().areas.hand.cards.as_slice(), &[]);
+		assert_eq!(env.game().areas.jokers.len(), 5);
+		let legal = mask(&mut env);
+		assert!(legal[ACT_PICK..=ACT_SKIP_PACK].iter().all(|&x| x == 0));
+		assert_eq!(legal[ACT_SELL_JOKER + 2], 1);
+
+		let sale = env.step_select(num::id(ACT_SELL_JOKER + 2), &[]);
+		assert!(!sale.illegal && !sale.terminated);
+		assert_eq!(mask(&mut env)[ACT_PICK], 1);
+		let pick = env.step_select(num::id(ACT_PICK), &[]);
+		assert!(!pick.illegal && !pick.terminated);
+		assert_eq!(env.game().areas.jokers.len(), 5);
+		assert_eq!(env.game().flow.state, State::Shop);
+		assert!(!env.script().contains("dbg_skip_pack"));
+	}
+
+	#[test]
+	fn a_forced_pack_skip_is_recorded_as_its_own_line_and_replays() {
+		let stuck = stuck_pack();
+		let mut env = pack_env(stuck.clone(), true);
 		let info = env.step_select(num::id(ACT_SKIP_PACK), &[]);
 		assert_eq!((info.illegal, info.softlocks_avoided), (false, 1));
 		assert_eq!(env.script(), "dbg_skip_pack\n");

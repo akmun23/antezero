@@ -176,6 +176,13 @@ fn read_run(j: &Value, state: State) -> Result<Run, DumpError> {
 		.map(|r| r.saturating_sub(unfinished))
 		.and_then(|beaten| beaten.checked_add(skipped))
 		.ok_or_else(|| bad("round", &j["round"]))?;
+	// Native dumps keep public last-hand results. Older external game
+	// dumps omit them: preserve the prior zero representation for unavailable
+	// history, without rejecting the physical snapshot.
+	let last_hand = |key| match j.get(key) {
+		None | Some(Value::Null) => Ok(0.0),
+		Some(_) => number(j, key),
+	};
 	Ok(Run {
 		ante: int(j, "ante")?,
 		round,
@@ -195,10 +202,10 @@ fn read_run(j: &Value, state: State) -> Result<Run, DumpError> {
 		blinds_cleared,
 		won: flag(j, "won")?,
 		win_notified: flag(j, "win_notified")?,
-		last_hand_score: 0.0,
-		last_hand_chips: 0.0,
-		last_hand_mult: 0.0,
-		last_hand_blind: 0.0,
+		last_hand_score: last_hand("last_hand_score")?,
+		last_hand_chips: last_hand("last_hand_chips")?,
+		last_hand_mult: last_hand("last_hand_mult")?,
+		last_hand_blind: last_hand("last_hand_blind")?,
 		earned: 0.0,
 	})
 }
@@ -569,6 +576,52 @@ mod tests {
 	}
 
 	#[test]
+	fn booster_positions_use_the_original_shop_slots() {
+		let mut game = Game::new_run("H28D9", Back::Red, Stake::White);
+		game.inject(Inject::joker(Joker::Stuntman));
+		game.inject(Inject::joker(Joker::MerryAndy));
+		for code in ["select", "play 12", "cash_out"] {
+			game.step(code.parse().unwrap()).unwrap();
+		}
+		game.areas.shop_boosters.remove(0);
+		game.shop.booster_slots[0] = PackSlot::Opened;
+		let mut dump = game.to_dump();
+		let mut restored = read(&dump).unwrap();
+		assert_eq!(restored.areas.shop_boosters[0].booster_slot, Some(1));
+		restored.step(crate::Action::OpenBooster(0)).unwrap();
+		assert_eq!(restored.shop.booster_slots[1], PackSlot::Opened);
+
+		for pos in [0, BOOSTER_SLOTS + 1, 255] {
+			dump["shop_booster"][0]["ability"]["booster_pos"] = Value::from(pos);
+			assert!(read(&dump).is_err(), "accepted booster position {pos}");
+		}
+	}
+
+	#[test]
+	fn a_skip_requires_the_tag_for_the_blind_on_deck() {
+		use crate::Action::SkipBlind;
+		use crate::actions::ActionError;
+
+		let mut game = Game::new_run("TESTSEED", Back::Red, Stake::White);
+		game.blind_select.skip_tags.small = Some(TagKind::Investment);
+		for slot in [BlindSlot::Small, BlindSlot::Big] {
+			let mut dump = game.to_dump();
+			assert_eq!(game.blind_select.on_deck, Some(slot));
+			game = read(&dump).unwrap();
+			assert_eq!(game.check(SkipBlind), Ok(()));
+			game.step(SkipBlind).unwrap();
+
+			dump["blind_tags"][slot.name()] = Value::Null;
+			let mut missing = read(&dump).unwrap();
+			assert_eq!(missing.check(SkipBlind), Err(ActionError::NotAllowed));
+			let mut legal = Vec::new();
+			missing.legal_actions(&mut legal);
+			assert!(!legal.contains(&SkipBlind));
+			assert_eq!(missing.step(SkipBlind), Err(ActionError::NotAllowed));
+		}
+	}
+
+	#[test]
 	fn a_stream_key_too_long_with_the_seed_is_refused() {
 		let dump = changed(|f| {
 			let Some(Value::Object(rng)) = f.get_mut("rng") else {
@@ -601,7 +654,7 @@ mod tests {
 	}
 
 	#[test]
-	fn a_dump_without_any_key_it_is_written_with_is_refused() {
+	fn a_dump_without_any_mandatory_key_it_is_written_with_is_refused() {
 		let mut g = Game::new_run("TESTSEED", Back::Red, Stake::White);
 		g.inject(Inject::joker(Joker::Joker));
 		let dump = g.to_dump();
@@ -616,14 +669,23 @@ mod tests {
 			let keys = card.as_object().expect("a card is an object").keys();
 			paths.extend(keys.map(|k| format!("{area}.{k}")));
 		}
-		let accepted: Vec<&str> = paths
+		// Four historical native result scalars are explicitly optional in
+		// external dumps; every other field remains mandatory.
+		let mut accepted: Vec<&str> = paths
 			.iter()
 			.map(String::as_str)
 			.filter(|p| read(&without(&dump, p)).is_ok())
 			.collect();
-		assert!(
-			accepted.is_empty(),
-			"keys a dump can be without: {accepted:?}"
+		accepted.sort_unstable();
+		assert_eq!(
+			accepted,
+			[
+				"last_hand_blind",
+				"last_hand_chips",
+				"last_hand_mult",
+				"last_hand_score"
+			],
+			"only the four native result scalars may be absent"
 		);
 	}
 

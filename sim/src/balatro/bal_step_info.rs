@@ -45,7 +45,7 @@ pub struct BalStepInfo {
 	/// The pack skips of the step that only
 	/// [`BalConfig::disable_softlocks`](super::BalConfig::disable_softlocks) allowed.
 	pub softlocks_avoided: i32,
-	/// The run ended because no action was left, or none that leaves a pack.
+	/// The run ended because the action mask was empty outside a pack.
 	pub dead_end: bool,
 	/// The poker hand the step played, as the game named it.
 	pub hand_played: Option<HandType>,

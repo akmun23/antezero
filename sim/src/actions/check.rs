@@ -3,7 +3,7 @@
 use super::parse::{Action, ActionError};
 use crate::card::{AnyCard, Card, CardLike, CardMask, Kind, PlayingCard};
 use crate::data::{Edition, PackKind, Spectral, Voucher, VoucherSet};
-use crate::game::{Area, Areas, BlindSlot, Flow, Game, Hand, Phase, State};
+use crate::game::{Area, Areas, Flow, Game, Hand, Phase, State};
 use crate::run::{History, Run};
 use crate::shop::{OpenPack, Shop};
 use crate::{consumables, flow, num, shop};
@@ -95,12 +95,13 @@ fn not_over(phase: Phase) -> Result<(), ActionError> {
 	}
 }
 
-fn check_skip_blind(phase: Phase, on_deck: Option<BlindSlot>) -> Result<(), ActionError> {
-	in_phase(phase, Phase::BlindSelect)?;
-	match on_deck {
-		Some(BlindSlot::Small | BlindSlot::Big) => Ok(()),
-		_ => Err(ActionError::NotAllowed),
-	}
+fn check_skip_blind(g: &Game) -> Result<(), ActionError> {
+	in_phase(g.flow.phase, Phase::BlindSelect)?;
+	g.blind_select
+		.on_deck
+		.and_then(|slot| g.blind_select.skip_tags.of(slot))
+		.map(|_| ())
+		.ok_or(ActionError::NotAllowed)
 }
 
 fn check_reroll_boss(
@@ -289,7 +290,7 @@ pub(crate) fn check(g: &Game, a: Action) -> Result<(), ActionError> {
 	use Action as A;
 	match a {
 		A::SelectBlind => in_phase(g.flow.phase, Phase::BlindSelect),
-		A::SkipBlind => check_skip_blind(g.flow.phase, g.blind_select.on_deck),
+		A::SkipBlind => check_skip_blind(g),
 		A::RerollBoss => check_reroll_boss(
 			g.flow.phase,
 			&g.run,

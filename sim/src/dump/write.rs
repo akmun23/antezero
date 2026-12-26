@@ -206,6 +206,12 @@ fn run(r: &Run, out: &mut Vec<(&str, Value)>) {
 		("starting_deck_size", json::number(r.starting_deck_size)),
 		("won", r.won.into()),
 		("win_notified", r.win_notified.into()),
+		// Native result scalars are optional in external dumps and excluded
+		// from the physical game's canonical state.
+		("last_hand_score", json::number(r.last_hand_score)),
+		("last_hand_chips", json::number(r.last_hand_chips)),
+		("last_hand_mult", json::number(r.last_hand_mult)),
+		("last_hand_blind", json::number(r.last_hand_blind)),
 	]);
 }
 

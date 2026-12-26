@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 use sim::actions::Action;
 use sim::data::Back;
 use sim::game::Game;
-use sim::{Forced, Stake, json, num};
+use sim::{CardMask, Forced, Stake, json, num, obs};
 
 const GAMES: u64 = 60;
 const STEPS: usize = 250;
@@ -259,4 +259,59 @@ fn a_dump_without_a_key_the_simulator_reads_is_refused() {
 		}
 	}
 	assert!(tried > 10_000, "{tried} keys");
+}
+
+/// Native public last-hand results roundtrip exactly. Older external
+/// physical snapshots omit them, retaining the previous missing-history zero
+/// representation rather than claiming that a prior hand was observed.
+#[test]
+fn native_last_hand_result_roundtrips_and_external_missing_still_reads() {
+	let mut g = Game::new_run("H28D9", Back::Red, Stake::Gold);
+	g.step(Action::SelectBlind).expect("first blind");
+	g.step(Action::Play(CardMask::first(1)))
+		.expect("first hand");
+	let values = |g: &Game| {
+		[
+			g.run.last_hand_score,
+			g.run.last_hand_chips,
+			g.run.last_hand_mult,
+			g.run.last_hand_blind,
+		]
+	};
+	let keys = [
+		"last_hand_score",
+		"last_hand_chips",
+		"last_hand_mult",
+		"last_hand_blind",
+	];
+	assert!(values(&g).iter().all(|&x| x > 0.0));
+	let mut raw = g.to_dump();
+	for (key, value) in keys.into_iter().zip(values(&g)) {
+		assert_eq!(raw[key], json::number(value));
+	}
+	let back = Game::from_dump(&raw).expect("native diagnostic roundtrip");
+	assert_eq!(values(&back), values(&g));
+	let mut live_obs = obs::ObsBuf::new_v2();
+	let mut imported_obs = obs::ObsBuf::new_v2();
+	obs::encode(&g, &mut live_obs.as_mut());
+	obs::encode(&back, &mut imported_obs.as_mut());
+	assert_eq!(
+		&live_obs.glob_f[obs::GLOB_FLOAT..],
+		&imported_obs.glob_f[obs::GLOB_FLOAT..]
+	);
+
+	let native_canon = canon::from_lua(&raw);
+	for key in keys {
+		raw.as_object_mut().expect("dump object").remove(key);
+	}
+	let external = Game::from_dump(&raw).expect("external dump without score history");
+	assert_eq!(values(&external), [0.0; 4]);
+	assert_eq!(canon::from_lua(&raw), native_canon);
+	assert_eq!(canon::from_sim(&external), canon::from_sim(&g));
+	obs::encode(&external, &mut imported_obs.as_mut());
+	assert_eq!(&imported_obs.glob_f[obs::GLOB_FLOAT..], &[0.0; 4]);
+
+	// A provided malformed value is not absence and must not silently zero.
+	raw["last_hand_score"] = Value::Bool(true);
+	assert!(Game::from_dump(&raw).is_err());
 }

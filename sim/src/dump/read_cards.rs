@@ -10,6 +10,7 @@ use super::parse::{
 use crate::canon::{self, JokerField};
 use crate::card::{AnyCard, Card, CardCore, Forced, Kind, PlayingCard, Sticker};
 use crate::data::{Edition, Enhancement, HandType, Rank, Seal, Suit};
+use crate::shop::BOOSTER_SLOTS;
 
 pub(super) fn playing_cards(j: &Value, area: &str) -> Result<Vec<PlayingCard>, DumpError> {
 	list(j, area)?.iter().map(playing_card).collect()
@@ -136,7 +137,10 @@ fn card(c: &Value) -> Result<Card, DumpError> {
 				v => {
 					let x = v.number().ok_or_else(|| bad("booster_pos", v))?;
 					let pos = whole::<u8>(ab, "booster_pos", x)?;
-					Some(pos.checked_sub(1).ok_or_else(|| bad("booster_pos", v))?)
+					if !(1..=BOOSTER_SLOTS).contains(&usize::from(pos)) {
+						return Err(bad("booster_pos", v));
+					}
+					Some(pos - 1)
 				}
 			};
 			card.booster_slot = pos;

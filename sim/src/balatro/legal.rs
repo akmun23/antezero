@@ -16,7 +16,7 @@ use super::script::skip_refused;
 use crate::actions::Action;
 use crate::card::{AnyCard, Card, CardMask, Kind, PlayingCard};
 use crate::data::{Edition, Spectral};
-use crate::game::{Area, BlindSlot, Game, Phase, State};
+use crate::game::{Area, Game, Phase, State};
 use crate::{consumables, num};
 
 /// The picks a selection verb allows: its row of the selection specs, see
@@ -99,16 +99,7 @@ impl Legal<'_> {
 		}
 		if st == State::BlindSelect {
 			m[ACT_SELECT_BLIND] = 1;
-			let can_skip = matches!(
-				self.g.blind_select.on_deck,
-				Some(BlindSlot::Small | BlindSlot::Big)
-			) && self
-				.g
-				.blind_select
-				.on_deck
-				.and_then(|s| self.g.blind_select.skip_tags.of(s))
-				.is_some();
-			m[ACT_SKIP_BLIND] = u8::from(can_skip);
+			m[ACT_SKIP_BLIND] = u8::from(self.g.check(Action::SkipBlind).is_ok());
 			m[ACT_REROLL_BOSS] = u8::from(self.g.check(Action::RerollBoss).is_ok());
 		}
 		if st == State::RoundEval {
@@ -298,11 +289,8 @@ impl Legal<'_> {
 		false
 	}
 
-	/// Whether the mask `m` of a game whose episode is not over leaves no
-	/// action, or none that leaves an open pack.
+	/// Pack softlocks are decided by `Game::is_stuck` in `is_env_terminal`.
 	pub(super) fn dead_end(&self, m: &[u8; N_ACTIONS]) -> bool {
-		let any = m.iter().any(|&x| x != 0);
-		let pick = m[ACT_PICK..ACT_PICK + MAX_PACK].iter().any(|&x| x != 0);
-		!any || (self.g.flow.state.is_pack() && !pick && m[ACT_SKIP_PACK] == 0)
+		self.g.flow.phase != Phase::Pack && m.iter().all(|&x| x == 0)
 	}
 }
